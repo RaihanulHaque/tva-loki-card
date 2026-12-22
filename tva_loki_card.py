@@ -527,17 +527,17 @@ def build_front_text_solids(z_start: float, height: float) -> List[Solid]:
 
 
 # =============================================================================
-# 4. EXACT HIGH-RES VECTORIZED BACK FACE (FROM NANO BANANA 2-COLOR RESTORATION)
+# 4. EXACT HIGH-RES VECTORIZED BACK FACE (FROM USER MASTER ARTWORK + REPAIRED TOP RINGS)
 # =============================================================================
-BACK_ARTWORK_PATH = Path(__file__).resolve().parent / "assets" / "tva_card_back_restored.jpg"
+BACK_ARTWORK_PATH = Path(__file__).resolve().parent / "assets" / "tva_card_back_master.jpg"
 
 
 def build_back_copper_2d() -> Polygon:
     """
-    Extract razor-sharp, sub-pixel CAD B-Rep contours directly from the crystal-clear
-    2-color Nano Banana restored orthographic back artwork (`assets/tva_card_back_restored.jpg`).
-    Replaces the outer card silhouette with exact parametric 54.0 x 85.6 mm (R=3.2 mm) bounds
-    so front and back outer edges align to 0.001 mm with zero scattered fragments.
+    Extract razor-sharp, sub-pixel CAD B-Rep contours directly from the high-resolution
+    master back artwork (`assets/tva_card_back_master.jpg`), and replace all 9 incomplete/thin
+    tiny circular rings in the top-left & top-right corners (plus the Z-glyph stems) with
+    complete 360-degree closed, uniform-thickness parametric CAD rings.
     """
     card_outer = rounded_rect_2d(CARD_W, CARD_H, CARD_CORNER_R)
     card_clip = rounded_rect_2d(CARD_W - 0.08, CARD_H - 0.08, CARD_CORNER_R - 0.04)
@@ -545,28 +545,28 @@ def build_back_copper_2d() -> Polygon:
     im = Image.open(BACK_ARTWORK_PATH).convert("RGB")
     arr = np.asarray(im, dtype=np.float32)
 
-    # Clean copper-orange vs pure jet-black mask (high-contrast 2-color artwork)
+    # Copper-orange luminance score on jet-black background
     score = (arr[:, :, 0] * 0.72 + arr[:, :, 1] * 0.28 - arr[:, :, 2] * 0.50) / 255.0
     score = np.clip(score, 0.0, 1.0)
 
-    # Crop tightly to the outer copper card contour
-    mask_bb = score > 0.25
+    # Crop tightly to outer copper card silhouette
+    mask_bb = score > 0.20
     ys_bb, xs_bb = np.where(mask_bb)
     crop = score[ys_bb.min() : ys_bb.max() + 1, xs_bb.min() : xs_bb.max() + 1]
 
-    # Mild Gaussian smoothing at native high-res (~800x1200+) for smooth anti-aliased iso-contours
-    smooth = ndimage.gaussian_filter(crop, sigma=0.75)
+    # Mild Gaussian smoothing + gentle ridge boost at native 632x1024 so ultra-thin twigs stay unbroken
+    smooth = ndimage.gaussian_filter(crop, sigma=0.65)
+    ridge = smooth + 0.40 * np.clip(smooth - ndimage.gaussian_filter(smooth, sigma=2.5), 0.0, 1.0)
 
-    # Zero-pad by 2 pixels so every marching-squares contour loop is strictly closed
-    h, w = smooth.shape
+    h, w = ridge.shape
     dx = CARD_W / (w - 1)
     dy = CARD_H / (h - 1)
-    padded = np.pad(smooth, 2, mode="constant", constant_values=0.0)
+    padded = np.pad(ridge, 2, mode="constant", constant_values=0.0)
     xs = np.linspace(-CARD_W / 2.0 - 2 * dx, CARD_W / 2.0 + 2 * dx, w + 4)
     ys = np.linspace(CARD_H / 2.0 + 2 * dy, -CARD_H / 2.0 - 2 * dy, h + 4)
 
     fig_c, ax_c = plt.subplots()
-    cs = ax_c.contour(xs, ys, padded, levels=[0.36])
+    cs = ax_c.contour(xs, ys, padded, levels=[0.165])
     plt.close(fig_c)
 
     loops: List[Polygon] = []
@@ -575,16 +575,48 @@ def build_back_copper_2d() -> Polygon:
             p = Polygon(seg)
             if not p.is_valid:
                 p = shapely.make_valid(p)
-            if not p.is_empty and p.area > 0.015:
+            if not p.is_empty and p.area > 0.012:
                 loops.append(p)
 
-    # Even-odd symmetric_difference classifies arbitrary nested exteriors, holes & islands accurately
     loops.sort(key=lambda g: g.area, reverse=True)
     extracted = shapely.make_valid(reduce(lambda a, b: a.symmetric_difference(b), loops))
 
-    # Slight +0.02mm thickening ensures fine traces stay sturdy for 3D printing, with clean 0.025mm simplification
-    extracted = extracted.buffer(0.02, join_style="round").simplify(0.025, preserve_topology=True)
+    # Slight +0.055mm thickening keeps fine twigs & bottom PCB traces continuous and 3D-printable
+    extracted = extracted.buffer(0.055, join_style="round").simplify(0.022, preserve_topology=True)
     extracted = shapely.make_valid(extracted)
+
+    # --- REPAIR ALL 9 INCOMPLETE TINY HOLLOW RINGS IN TOP-LEFT & TOP-RIGHT CORNERS ---
+    # Exact centers measured on 1mm grid of tva_card_back_master.jpg
+    top_rings_xy = [
+        # Top-left corner (2 rings)
+        (-21.85, 35.25),
+        (-19.00, 37.45),
+        # Top-right corner (3 standalone diagonal rings + 4 Z-constellation vertex rings)
+        (14.85, 38.70),
+        (16.75, 36.45),
+        (21.95, 31.05),
+        (18.60, 34.65),  # Z vertex 1
+        (20.35, 32.90),  # Z vertex 2
+        (20.50, 37.65),  # Z vertex 3
+        (22.70, 36.05),  # Z vertex 4
+    ]
+    r_out = 0.64  # Complete 360-deg outer radius (1.28 mm diameter)
+    r_in = 0.26   # Crisp hollow center (0.38 mm uniform wall thickness!)
+
+    # Clear out old incomplete thin stubs at those 9 ring locations first
+    clear_pads = unary_union([Point(cx, cy).buffer(r_out + 0.14, quad_segs=16) for cx, cy in top_rings_xy])
+    extracted = extracted.difference(clear_pads)
+
+    # Build complete, uniform-thickness closed rings + reinforced Z-constellation stems
+    z_stems = stroke_2d(
+        [(18.60, 34.65), (20.35, 32.90), (20.50, 37.65), (22.70, 36.05)],
+        width=0.38,
+        cap="round",
+        join="mitre",
+    )
+    ring_outers = [Point(cx, cy).buffer(r_out, quad_segs=18) for cx, cy in top_rings_xy]
+    ring_inners = unary_union([Point(cx, cy).buffer(r_in, quad_segs=16) for cx, cy in top_rings_xy])
+    repaired_constellation = unary_union([z_stems, *ring_outers]).difference(ring_inners)
 
     # Fuse exact parametric 1.25mm outer rounded border so outer card contour matches front face exactly
     outer_border = card_outer.difference(
@@ -594,11 +626,13 @@ def build_back_copper_2d() -> Polygon:
             CARD_CORNER_R - BACK_BORDER_W + 0.15,
         )
     )
-    # Keep only meaningful solids >= 0.06 mm^2 (eliminates any microscopic JPEG specks)
-    geoms = list(extracted.geoms) if isinstance(extracted, MultiPolygon) else [extracted]
-    clean_geoms = [g for g in geoms if isinstance(g, Polygon) and g.area >= 0.06]
 
-    back_union = shapely.make_valid(unary_union([outer_border, *clean_geoms]).intersection(card_clip))
+    geoms = list(extracted.geoms) if isinstance(extracted, MultiPolygon) else [extracted]
+    clean_geoms = [g for g in geoms if isinstance(g, Polygon) and g.area >= 0.05]
+
+    back_union = shapely.make_valid(
+        unary_union([outer_border, *clean_geoms, repaired_constellation]).intersection(card_clip)
+    )
     return back_union.simplify(0.02, preserve_topology=True)
 
 
