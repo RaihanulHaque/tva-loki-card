@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+_tmp_mesh/
+.DS_Store
+*.bak
