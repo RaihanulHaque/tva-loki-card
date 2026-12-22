@@ -15,6 +15,7 @@ Exports:
 
 from __future__ import annotations
 
+from functools import reduce
 import math
 import zipfile
 from pathlib import Path
@@ -25,6 +26,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.collections import PolyCollection
 import numpy as np
+from PIL import Image
+from scipy import ndimage
 import shapely
 from shapely import affinity
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
@@ -524,19 +527,66 @@ def build_front_text_solids(z_start: float, height: float) -> List[Solid]:
 
 
 # =============================================================================
-# 4. 100% PURE-VECTOR YGGDRASIL SACRED TIMELINE BACK (ZERO SCATTERED FRAGMENTS!)
+# 4. EXACT HIGH-RES VECTORIZED BACK FACE (FROM NANO BANANA 2-COLOR RESTORATION)
 # =============================================================================
+BACK_ARTWORK_PATH = Path(__file__).resolve().parent / "assets" / "tva_card_back_restored.jpg"
+
+
 def build_back_copper_2d() -> Polygon:
     """
-    100% mathematical pure-vector reconstruction of the Loki TVA Yggdrasil back face:
-      - Zero raster thresholding -> zero scattered fragments, zero blurry lumps!
-      - 5-strand parallel trunk, sculptural tapered V-forks, crisp vertical crown circuit shoots,
-        round timeline nodes, sweeping multi-strand roots, rectilinear PCB matrix, 3-line corner
-        diagonals, lower side brackets, and top-right Z constellation glyph.
+    Extract razor-sharp, sub-pixel CAD B-Rep contours directly from the crystal-clear
+    2-color Nano Banana restored orthographic back artwork (`assets/tva_card_back_restored.jpg`).
+    Replaces the outer card silhouette with exact parametric 54.0 x 85.6 mm (R=3.2 mm) bounds
+    so front and back outer edges align to 0.001 mm with zero scattered fragments.
     """
     card_outer = rounded_rect_2d(CARD_W, CARD_H, CARD_CORNER_R)
-    card_clip = rounded_rect_2d(CARD_W - 0.1, CARD_H - 0.1, CARD_CORNER_R - 0.05)
+    card_clip = rounded_rect_2d(CARD_W - 0.08, CARD_H - 0.08, CARD_CORNER_R - 0.04)
 
+    im = Image.open(BACK_ARTWORK_PATH).convert("RGB")
+    arr = np.asarray(im, dtype=np.float32)
+
+    # Clean copper-orange vs pure jet-black mask (high-contrast 2-color artwork)
+    score = (arr[:, :, 0] * 0.72 + arr[:, :, 1] * 0.28 - arr[:, :, 2] * 0.50) / 255.0
+    score = np.clip(score, 0.0, 1.0)
+
+    # Crop tightly to the outer copper card contour
+    mask_bb = score > 0.25
+    ys_bb, xs_bb = np.where(mask_bb)
+    crop = score[ys_bb.min() : ys_bb.max() + 1, xs_bb.min() : xs_bb.max() + 1]
+
+    # Mild Gaussian smoothing at native high-res (~800x1200+) for smooth anti-aliased iso-contours
+    smooth = ndimage.gaussian_filter(crop, sigma=0.75)
+
+    # Zero-pad by 2 pixels so every marching-squares contour loop is strictly closed
+    h, w = smooth.shape
+    dx = CARD_W / (w - 1)
+    dy = CARD_H / (h - 1)
+    padded = np.pad(smooth, 2, mode="constant", constant_values=0.0)
+    xs = np.linspace(-CARD_W / 2.0 - 2 * dx, CARD_W / 2.0 + 2 * dx, w + 4)
+    ys = np.linspace(CARD_H / 2.0 + 2 * dy, -CARD_H / 2.0 - 2 * dy, h + 4)
+
+    fig_c, ax_c = plt.subplots()
+    cs = ax_c.contour(xs, ys, padded, levels=[0.36])
+    plt.close(fig_c)
+
+    loops: List[Polygon] = []
+    for seg in cs.allsegs[0]:
+        if len(seg) >= 4:
+            p = Polygon(seg)
+            if not p.is_valid:
+                p = shapely.make_valid(p)
+            if not p.is_empty and p.area > 0.015:
+                loops.append(p)
+
+    # Even-odd symmetric_difference classifies arbitrary nested exteriors, holes & islands accurately
+    loops.sort(key=lambda g: g.area, reverse=True)
+    extracted = shapely.make_valid(reduce(lambda a, b: a.symmetric_difference(b), loops))
+
+    # Slight +0.02mm thickening ensures fine traces stay sturdy for 3D printing, with clean 0.025mm simplification
+    extracted = extracted.buffer(0.02, join_style="round").simplify(0.025, preserve_topology=True)
+    extracted = shapely.make_valid(extracted)
+
+    # Fuse exact parametric 1.25mm outer rounded border so outer card contour matches front face exactly
     outer_border = card_outer.difference(
         rounded_rect_2d(
             CARD_W - 2 * BACK_BORDER_W,
@@ -544,194 +594,12 @@ def build_back_copper_2d() -> Polygon:
             CARD_CORNER_R - BACK_BORDER_W + 0.15,
         )
     )
+    # Keep only meaningful solids >= 0.06 mm^2 (eliminates any microscopic JPEG specks)
+    geoms = list(extracted.geoms) if isinstance(extracted, MultiPolygon) else [extracted]
+    clean_geoms = [g for g in geoms if isinstance(g, Polygon) and g.area >= 0.06]
 
-    lw = FINE_LINE_W
-    ix, iy = 23.8, 39.9
-    elems = [
-        outer_border,
-        stroke_2d([(-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy), (-ix, -iy)], lw, cap="round", join="mitre"),
-        # Top-left 3 parallel 45-degree corner lines
-        stroke_2d([(-ix, 26.2), (-9.8, iy)], lw),
-        stroke_2d([(-ix, 24.4), (-8.0, iy)], lw),
-        stroke_2d([(-ix, 22.4), (-6.0, iy)], lw),
-        # Top-right 3 parallel 45-degree corner lines + Z constellation glyph + 6 dots
-        stroke_2d([(6.0, iy), (ix, 22.4)], lw),
-        stroke_2d([(7.8, iy), (ix, 24.2)], lw),
-        stroke_2d([(13.8, iy), (ix, 30.2)], lw),
-        stroke_2d([(16.2, 35.6), (18.9, 37.1), (18.9, 31.8), (21.5, 33.4)], 0.44),
-        Point(12.2, 37.8).buffer(0.45, quad_segs=12),
-        Point(14.1, 35.9).buffer(0.45, quad_segs=12),
-        Point(16.2, 33.8).buffer(0.50, quad_segs=12),
-        Point(18.9, 31.8).buffer(0.55, quad_segs=12),
-        Point(21.5, 33.4).buffer(0.52, quad_segs=12),
-        Point(21.8, 29.8).buffer(0.45, quad_segs=12),
-        # Lower-left & lower-right 45-degree side brackets
-        stroke_2d([(-ix, -14.5), (-17.3, -21.0), (-ix, -21.0)], lw),
-        stroke_2d([(-ix, -17.6), (-20.4, -21.0)], lw),
-        stroke_2d([(ix, -14.5), (17.3, -21.0), (ix, -21.0)], lw),
-        stroke_2d([(ix, -17.6), (20.4, -21.0)], lw),
-    ]
-
-    def add_branch(pts: Sequence[Tuple[float, float]], w0: float = 0.95, w1: float = 0.52, node_r: float = 0.0):
-        elems.append(tapered_stroke_2d(pts, w0, w1))
-        if node_r > 0:
-            elems.append(Point(pts[-1]).buffer(node_r, quad_segs=14))
-
-    # --- A. 5-STRAND PARALLEL VERTICAL TRUNK ---
-    elems.append(tapered_stroke_2d([(0.0, -20.8), (0.0, 12.0), (0.0, 34.8)], 0.98, 0.68))
-    elems.append(Point(0.0, 34.8).buffer(1.06, quad_segs=14))
-    elems.append(stroke_2d([(-1.48, -20.2), (-1.48, 0.8)], 0.78))
-    elems.append(stroke_2d([(1.48, -20.2), (1.48, 0.8)], 0.78))
-    elems.append(stroke_2d([(-2.92, -19.8), (-2.92, -2.2)], 0.72))
-    elems.append(stroke_2d([(2.92, -19.8), (2.92, -2.2)], 0.72))
-
-    # --- B. ARCHITECTURAL V-FORKS & VERTICAL CIRCUIT SHOOTS IN UPPER CROWN ---
-    # Inner architectural V-fork at Y = +11.2 transitioning cleanly into straight verticals
-    add_branch([(0.0, 11.2), (-3.8, 16.5), (-3.8, 32.4)], 0.98, 0.54, 0.95)
-    add_branch([(0.0, 11.5), (3.6, 16.6), (3.6, 32.2)], 0.98, 0.54, 0.88)
-    # Fine parallel vertical shoots inside crown
-    add_branch([(0.0, 15.2), (-1.45, 17.5), (-1.45, 29.2)], 0.58, 0.46, 0.0)
-    add_branch([(-3.8, 19.5), (-2.5, 21.8), (-2.5, 30.8)], 0.54, 0.45, 0.0)
-    add_branch([(0.0, 15.6), (1.45, 18.0), (1.45, 28.6)], 0.58, 0.46, 0.0)
-    add_branch([(1.45, 22.0), (2.5, 24.0), (2.5, 29.8)], 0.52, 0.45, 0.0)
-    add_branch([(3.6, 20.5), (3.4, 24.3)], 0.56, 0.48, 0.74)
-
-    # Second V-fork tier at Y = +6.0 transitioning into straight vertical crown shoots
-    add_branch([(0.0, 6.0), (-6.8, 15.2), (-6.8, 32.4)], 1.08, 0.54, 1.04)
-    add_branch([(-6.8, 22.8), (-5.4, 25.2), (-5.4, 29.8)], 0.58, 0.48, 0.78)
-    add_branch([(-4.8, 12.5), (-5.2, 16.0), (-5.2, 24.2)], 0.62, 0.48, 0.84)
-    add_branch([(-6.8, 20.2), (-7.7, 22.4), (-6.8, 24.6)], 0.54, 0.46, 0.72)
-
-    add_branch([(0.0, 6.2), (6.4, 15.0), (6.4, 32.5)], 1.08, 0.54, 1.04)
-    add_branch([(4.7, 12.5), (5.2, 16.2), (5.2, 25.0)], 0.62, 0.48, 0.94)
-    add_branch([(6.4, 20.8), (7.8, 23.2), (7.8, 28.8)], 0.54, 0.46, 0.0)
-    add_branch([(6.4, 24.2), (9.2, 27.0), (9.2, 29.5)], 0.52, 0.45, 0.0)
-
-    # --- C. LEFT CANOPY SCULPTURAL LIMBS & SUB-TWIGS ---
-    # L1: Upper-left sweeping limb -> (-18.2, 21.0)
-    add_branch(bezier_pts((-1.48, 0.8), (-6.2, 6.8), (-11.8, 14.5), (-18.2, 21.0)), 1.20, 0.52, 0.84)
-    add_branch([(-8.8, 10.6), (-10.2, 16.8), (-10.2, 26.8)], 0.76, 0.46, 0.0)
-    add_branch([(-10.2, 18.2), (-9.5, 21.0)], 0.56, 0.48, 0.76)
-    add_branch([(-10.2, 20.2), (-12.4, 23.2), (-12.4, 26.5)], 0.54, 0.45, 0.0)
-    add_branch([(-10.2, 16.5), (-13.8, 21.0), (-14.8, 24.8)], 0.60, 0.45, 0.0)
-    add_branch([(-6.2, 7.0), (-8.0, 10.0), (-8.0, 12.0)], 0.62, 0.48, 0.84)
-    add_branch([(-12.2, 14.8), (-16.4, 19.2)], 0.62, 0.48, 0.76)
-    add_branch([(-11.4, 13.8), (-13.4, 18.4)], 0.54, 0.46, 0.64)
-
-    # L2: Mid-upper left limb -> (-19.8, 17.2) & (-19.4, 14.1) & (-15.5, 15.2)
-    add_branch(bezier_pts((-1.48, -0.5), (-7.6, 4.5), (-13.5, 10.5), (-19.8, 17.2)), 1.15, 0.52, 0.88)
-    add_branch([(-10.8, 7.8), (-12.6, 12.8), (-15.5, 15.2)], 0.68, 0.48, 0.62)
-    add_branch([(-13.6, 10.6), (-17.2, 12.6), (-19.4, 14.1)], 0.68, 0.50, 0.94)
-    add_branch([(-10.4, 7.4), (-14.8, 8.2), (-17.6, 10.5)], 0.60, 0.46, 0.0)
-
-    # L3: Equatorial left limb + sleek horizontal tech shelf at Y=+1.4!
-    add_branch([(-1.48, -1.5), (-6.8, 1.4), (-12.5, 5.2), (-19.8, 8.2)], 1.12, 0.52, 0.86)
-    add_branch([(-11.2, 4.4), (-14.2, 6.8)], 0.54, 0.46, 0.60)
-    add_branch([(-6.8, 1.4), (-14.2, 1.4), (-21.6, 5.3)], 0.92, 0.50, 0.92)
-    add_branch([(-14.2, 1.4), (-18.2, 3.9)], 0.66, 0.48, 0.84)
-
-    # L4: Lower-left curling limb off outer trunk strand (-2.92, -2.2)
-    add_branch(bezier_pts((-2.92, -2.2), (-6.5, 0.5), (-11.8, 0.2), (-17.4, -1.2)), 0.92, 0.52, 0.88)
-    add_branch(bezier_pts((-9.8, 0.0), (-14.5, -1.8), (-17.5, -3.2), (-20.4, -3.6)), 0.66, 0.48, 0.84)
-    add_branch(bezier_pts((-6.2, -0.4), (-9.8, -2.8), (-13.5, -5.2), (-16.8, -7.2)), 0.70, 0.48, 0.86)
-    add_branch([(-10.5, -3.2), (-12.8, -4.4)], 0.56, 0.48, 0.68)
-    add_branch([(-7.2, -1.2), (-8.5, -3.8), (-10.6, -5.4)], 0.54, 0.45, 0.0)
-
-    # --- D. RIGHT CANOPY SCULPTURAL LIMBS & CLEAN HOLLOW TRIANGLE FORKS ---
-    # R1: Upper-right limb sweeping through (+10.2, 17.6) -> (+14.6, 22.2) & (+13.3, 20.2)
-    add_branch(bezier_pts((1.48, 0.8), (5.8, 7.2), (8.6, 13.5), (10.2, 17.6)), 1.18, 0.76, 0.0)
-    add_branch([(10.2, 17.6), (12.6, 20.2), (14.6, 22.2)], 0.72, 0.50, 0.84)
-    add_branch([(11.6, 19.1), (13.3, 20.2)], 0.56, 0.48, 0.72)
-    add_branch([(8.2, 12.6), (8.2, 18.5), (10.6, 22.8), (10.6, 26.5), (12.4, 28.0)], 0.68, 0.45, 0.0)
-    add_branch([(8.2, 16.5), (7.8, 20.4)], 0.56, 0.48, 0.66)
-
-    # Iconic clean hollow-triangle horizontal bridge at Y=+17.6 (no X-crossing!)
-    add_branch([(10.2, 17.6), (14.8, 17.6), (17.0, 19.0)], 0.72, 0.46, 0.0)
-
-    # R2: Mid-right sweeping limb meeting the bridge corner (14.8, 17.6) + outer nodes!
-    add_branch(bezier_pts((1.48, -0.6), (7.5, 4.8), (11.8, 11.2), (14.8, 17.6)), 1.15, 0.64, 0.0)
-    add_branch([(12.6, 12.6), (16.6, 15.6)], 0.68, 0.50, 0.82)
-    add_branch([(15.2, 14.5), (18.2, 14.8)], 0.52, 0.45, 0.58)
-    add_branch([(11.4, 10.2), (15.8, 11.4), (19.7, 12.0)], 0.74, 0.52, 0.95)
-    add_branch([(14.8, 11.1), (17.2, 13.0)], 0.54, 0.46, 0.62)
-    add_branch([(9.2, 6.8), (13.8, 7.6), (16.4, 8.6)], 0.66, 0.50, 0.74)
-    add_branch([(13.8, 7.6), (18.4, 7.2)], 0.62, 0.50, 0.84)
-
-    # R3: Clean hollow-wedge horizontal shelf at Y = +2.0 (zero downward stub!)
-    add_branch([(1.48, -1.5), (6.4, 2.0), (13.2, 2.0)], 1.02, 0.64, 0.0)
-    add_branch([(4.5, -0.4), (8.8, 0.5), (13.2, 2.0)], 0.72, 0.58, 0.0)
-    add_branch([(11.2, 2.0), (15.6, 4.2), (17.8, 5.2)], 0.60, 0.46, 0.0)
-    add_branch([(8.8, 0.5), (12.6, 0.4), (14.9, 0.0)], 0.70, 0.52, 0.92)
-    add_branch([(12.0, 0.4), (15.5, -1.0), (18.0, -2.0)], 0.64, 0.50, 0.92)
-    add_branch([(13.8, -0.4), (15.6, -3.5)], 0.52, 0.45, 0.58)
-
-    # R4: Lowest right curling limb off outer trunk strand (+2.92, -2.2)
-    add_branch(bezier_pts((2.92, -2.2), (6.2, 0.2), (10.2, -1.5), (16.0, -5.3)), 0.90, 0.50, 0.74)
-    add_branch([(9.5, -1.5), (12.2, -3.8), (14.2, -5.8)], 0.62, 0.48, 0.66)
-    add_branch([(6.5, -0.8), (8.8, -3.8), (10.8, -5.8)], 0.54, 0.45, 0.0)
-
-    # --- E. SCULPTURAL FLARING ROOTS & RECTILINEAR PCB MATRIX ---
-    add_branch(bezier_pts((-2.92, -19.5), (-3.2, -22.2), (-7.8, -22.5), (-13.5, -23.5)), 0.80, 0.54, 0.0)
-    add_branch(bezier_pts((-2.92, -18.2), (-5.2, -20.8), (-9.0, -21.5), (-14.2, -22.2)), 0.66, 0.48, 0.0)
-    add_branch(bezier_pts((-1.48, -19.8), (-1.8, -23.2), (-6.8, -24.2), (-11.5, -25.5)), 0.84, 0.56, 1.10)
-    add_branch(bezier_pts((-4.8, -23.6), (-6.8, -24.5), (-7.8, -25.0), (-8.5, -25.5)), 0.62, 0.50, 0.76)
-
-    add_branch(
-        bezier_pts((0.0, -20.5), (-0.6, -24.0), (-3.5, -25.2), (-5.5, -26.2))
-        + [(-5.5, -27.6), (-7.3, -29.0)],
-        0.84,
-        0.55,
-        1.05,
-    )
-    add_branch([(-4.2, -25.6), (-5.2, -27.2), (-3.5, -29.2), (-3.5, -33.2), (-8.5, -36.0)], 0.64, 0.52, 1.10)
-    add_branch([(-3.5, -33.2), (-3.5, -36.5)], 0.56, 0.50, 0.90)
-
-    add_branch([(0.0, -20.5), (0.0, -25.5), (-0.3, -27.5), (-0.3, -29.6)], 0.76, 0.55, 1.10)
-    add_branch([(0.0, -29.6), (1.2, -31.8), (1.2, -39.9)], 0.54, 0.48, 0.0)
-    add_branch([(0.0, -22.5), (1.2, -24.4), (1.2, -26.0)], 0.66, 0.52, 0.88)
-    add_branch([(1.2, -26.0), (2.8, -28.2), (2.8, -33.2)], 0.58, 0.50, 0.90)
-
-    add_branch(bezier_pts((1.48, -19.8), (1.8, -23.5), (6.8, -24.8), (13.2, -25.0)), 0.86, 0.58, 1.15)
-    add_branch(bezier_pts((2.92, -19.5), (3.4, -22.2), (7.8, -22.8), (12.8, -23.2)), 0.80, 0.52, 0.0)
-    add_branch([(2.92, -17.8), (5.5, -20.2), (14.2, -20.2)], 0.60, 0.46, 0.0)
-
-    rlw = 0.48
-    pcb_traces = [
-        stroke_2d([(-ix, -22.2), (-12.5, -22.2)], rlw),
-        stroke_2d([(7.2, -22.2), (ix, -22.2)], rlw),
-        stroke_2d([(-ix, -27.0), (-14.2, -27.0)], rlw),
-        stroke_2d([(13.2, -27.0), (ix, -27.0)], rlw),
-        stroke_2d([(-22.8, -22.2), (-22.8, -iy)], rlw),
-        stroke_2d([(-17.2, -22.2), (-17.2, -iy)], rlw),
-        stroke_2d([(-18.6, -27.0), (-20.4, -28.8), (-20.4, -iy)], rlw),
-        stroke_2d([(-13.5, -23.5), (-15.8, -25.8), (-15.8, -36.5)], rlw),
-        stroke_2d([(-7.3, -29.0), (-12.6, -29.0), (-14.2, -30.6), (-14.2, -iy)], rlw),
-        stroke_2d([(-12.1, -29.0), (-12.1, -32.6)], rlw),
-        Point(-12.1, -32.6).buffer(0.84, quad_segs=14),
-        stroke_2d([(-12.1, -32.6), (-12.1, -iy)], rlw),
-        stroke_2d([(-3.5, -36.5), (-3.5, -iy)], rlw),
-        stroke_2d([(2.8, -33.2), (2.8, -iy)], rlw),
-        stroke_2d([(4.8, -24.2), (4.8, -iy)], rlw),
-        stroke_2d(
-            [
-                (9.8, -iy),
-                (9.8, -37.5),
-                (7.2, -34.9),
-                (7.2, -30.4),
-                (8.8, -28.8),
-                (12.2, -28.8),
-                (13.8, -30.4),
-                (13.8, -iy),
-            ],
-            rlw,
-        ),
-        stroke_2d([(16.8, -22.2), (18.2, -24.2), (18.2, -iy)], rlw),
-        stroke_2d([(20.4, -27.0), (20.4, -iy)], rlw),
-    ]
-    elems.extend(pcb_traces)
-
-    back_union = shapely.make_valid(unary_union(elems).intersection(card_clip))
-    return back_union.simplify(0.015, preserve_topology=True)
+    back_union = shapely.make_valid(unary_union([outer_border, *clean_geoms]).intersection(card_clip))
+    return back_union.simplify(0.02, preserve_topology=True)
 
 
 # =============================================================================
@@ -970,6 +838,6 @@ render_front_back_mesh_preview(
     m_core=m_core,
     m_front=m_front,
     m_back=m_back,
-    out_png=OUTPUT_DIR / "tva_loki_card_front_back_preview.png",
+    out_png=Path(__file__).resolve().parent / "docs" / "tva_loki_card_front_back_preview.png",
 )
-print("Exported Rev C Pure-Vector STEP, STL, multi-color 3MF, face-up split halves, and high-res preview PNG!")
+print("Exported Rev D (Nano Banana Restored Back) STEP, STL, multi-color 3MF, face-up split halves, and preview PNG!")
